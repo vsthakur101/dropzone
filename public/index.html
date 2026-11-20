@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:,">
+<title>Dropzone</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --surface: #ffffff; --text: #1b1b1a; --muted: #6d6b66;
+    --line: #e2e0da; --accent: #2f6f4e; --accent-soft: #e4efe8; --danger: #b3261e;
+    --zone-border: #c9c6bd;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #151514; --surface: #1e1e1c; --text: #ecebe7; --muted: #9a978f;
+      --line: #2e2d2a; --accent: #6cc196; --accent-soft: #1f3329; --danger: #f2867e;
+      --zone-border: #45433e;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body {
+    font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    min-height: 100vh; display: flex; flex-direction: column; align-items: center;
+    padding: 32px 16px 48px;
+  }
+  main { width: 100%; max-width: 720px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
+  .receiver { color: var(--muted); font-size: 13px; }
+  .receiver b { color: var(--text); font-weight: 600; }
+
+  #zone {
+    border: 2px dashed var(--zone-border); border-radius: 14px; background: var(--surface);
+    padding: 56px 20px; text-align: center; transition: border-color .15s, background .15s;
+  }
+  body.dragging #zone { border-color: var(--accent); background: var(--accent-soft); }
+  #zone .big { font-size: 18px; font-weight: 600; margin: 0 0 6px; }
+  #zone .small { color: var(--muted); margin: 0 0 20px; }
+  .buttons { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+  button {
+    font: inherit; font-size: 14px; border-radius: 8px; padding: 8px 14px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--bg); color: var(--text);
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  @media (prefers-color-scheme: dark) { button.primary { color: #0e1a13; } }
+  button:hover { filter: brightness(0.97); }
+  input[type=file] { display: none; }
+
+  #summary { display: none; margin: 22px 0 10px; }
+  #summary.on { display: block; }
+  .summary-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 14px; }
+  #summary-text { font-variant-numeric: tabular-nums; }
+  #retry { display: none; padding: 4px 10px; font-size: 13px; }
+  #retry.on { display: inline-block; }
+  .bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin-top: 8px; }
+  .bar > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+
+  #list { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  #list:empty { display: none; }
+  #list li { padding: 10px 14px; border-top: 1px solid var(--line); display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: center; }
+  #list li:first-child { border-top: 0; }
+  .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+  .status { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+  li .bar { grid-column: 1 / -1; height: 3px; margin-top: 6px; }
+  li.done .status { color: var(--accent); }
+  li.done .bar { display: none; }
+  li.failed .status { color: var(--danger); white-space: normal; }
+  li.failed .bar > i { background: var(--danger); }
+  .more { padding: 10px 14px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Dropzone</h1>
+    <span class="receiver" id="receiver"></span>
+  </header>
+
+  <section id="zone">
+    <p class="big">Drop files or folders here</p>
+    <p class="small">They're saved straight to the receiving computer.</p>
+    <div class="buttons">
+      <button class="primary" id="pick-files" type="button">Choose files</button>
+      <button id="pick-folder" type="button">Choose folder</button>
+    </div>
+    <input id="file-input" type="file" multiple>
+    <input id="folder-input" type="file" webkitdirectory multiple>
+  </section>
+
+  <section id="summary" aria-live="polite">
+    <div class="summary-row">
+      <span id="summary-text"></span>
+      <button id="retry" type="button">Retry failed</button>
+    </div>
+    <div class="bar"><i id="summary-bar"></i></div>
+  </section>
+
+  <ul id="list"></ul>
+</main>
+
+<script>
+(() => {
+  'use strict';
+  const CONFIG = __DROPZONE_CONFIG__;
+  const TOKEN = new URLSearchParams(location.search).get('t') || '';
+  const CONCURRENCY = 3;
+  const MAX_ROWS = 500; // keep the DOM light when someone drops a 20k-file folder
+  const SKIP = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini', 'Icon\r']);
+
+  const $ = (id) => document.getElementById(id);
+  const jobs = [];
+  const pending = [];
+  let active = 0;
+  let renderQueued = false;
+
+  if (CONFIG.receiver) {
+    $('receiver').append('Saving to ');
+    const b = document.createElement('b');
+    b.textContent = CONFIG.receiver;
+    $('receiver').append(b);
+  }
+
+  function formatBytes(n) {
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let i = 0;
+    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+    return `${n.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+  }
+
+  // ---------- collecting files ----------
+
+  const readEntries = (reader) => new Promise((res, rej) => reader.readEntries(res, rej));
+  const entryFile = (entry) => new Promise((res, rej) => entry.file(res, rej));
+
+  async function walk(entry, out) {
+    if (entry.isFile) {
+      out.push({ file: await entryFile(entry), path: entry.fullPath.replace(/^\/+/, '') });
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      // readEntries returns at most ~100 entries per call; loop until it returns [].
+      for (;;) {
+        const batch = await readEntries(reader);
+        if (batch.length === 0) break;
+        for (const child of batch) await walk(child, out);
+      }
+    }
+  }
+
+  async function collectDropped(dataTransfer) {
+    // Entries must be grabbed synchronously: the DataTransfer is emptied once the handler yields.
+    const roots = [];
+    const loose = [];
+    for (const item of dataTransfer.items || []) {
+      if (item.kind !== 'file') continue;
+      const entry = item.webkitGetAsEntry ? item.webkitGetAsEntry() : null;
+      if (entry) roots.push(entry);
+      else { const f = item.getAsFile(); if (f) loose.push({ file: f, path: f.name }); }
+    }
+    if (roots.length === 0 && loose.length === 0) {
+      for (const f of dataTransfer.files || []) loose.push({ file: f, path: f.name });
+    }
+    const out = [...loose];
+    for (const root of roots) {
+      try { await walk(root, out); } catch (err) { console.error('Could not read', root.fullPath, err); }
+    }
+    return out;
+  }
+
+  // ---------- queue ----------
+
+  function enqueue(items) {
+    const fresh = items.filter(({ path }) => !SKIP.has(path.split('/').pop()));
+    for (const { file, path } of fresh) {
+      const job = { file, path, sent: 0, state: 'queued', message: '', row: null };
+      jobs.push(job);
+      if (jobs.length <= MAX_ROWS) job.row = makeRow(job);
+      if (CONFIG.maxBytes && file.size > CONFIG.maxBytes) {
+        job.state = 'failed';
+        job.message = `Larger than the ${formatBytes(CONFIG.maxBytes)} limit`;
+        continue;
+      }
+      pending.push(job);
+    }
+    updateOverflowNote();
+    pump();
+    scheduleRender();
+  }
+
+  function pump() {
+    while (active < CONCURRENCY && pending.length > 0) {
+      active++;
+      upload(pending.shift()).finally(() => { active--; pump(); scheduleRender(); });
+    }
+  }
+
+  function upload(job) {
+    job.state = 'sending';
+    job.sent = 0;
+    job.message = '';
+    return new Promise((resolve) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `/upload?t=${encodeURIComponent(TOKEN)}`);
+      xhr.setRequestHeader('X-File-Path', encodeURIComponent(job.path));
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.upload.onprogress = (e) => { job.sent = e.loaded; scheduleRender(); };
+      xhr.onload = () => {
+        let body = null;
+        try { body = JSON.parse(xhr.responseText); } catch { /* non-JSON */ }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          job.state = 'done';
+          job.sent = job.file.size;
+          job.message = body && body.data && body.data.path !== job.path ? `Saved as ${body.data.path}` : 'Saved';
+        } else {
+          job.state = 'failed';
+          job.message = (body && body.error && body.error.message) || `Failed (HTTP ${xhr.status})`;
+        }
+        resolve();
+      };
+      xhr.onerror = () => { job.state = 'failed'; job.message = 'Connection lost — is the receiver still running?'; resolve(); };
+      xhr.send(job.file);
+    });
+  }
+
+  // ---------- rendering ----------
+
+  function makeRow(job) {
+    const li = document.createElement('li');
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = job.path; // textContent, never innerHTML: names are user-controlled
+    name.title = job.path;
+    const status = document.createElement('span');
+    status.className = 'status';
+    const bar = document.createElement('div');
+    bar.className = 'bar';
+    const fill = document.createElement('i');
+    bar.append(fill);
+    li.append(name, status, bar);
+    $('list').append(li);
+    return { li, status, fill };
+  }
+
+  function updateOverflowNote() {
+    const hidden = jobs.length - MAX_ROWS;
+    let note = $('list').querySelector('.more');
+    if (hidden <= 0) return;
+    if (!note) { note = document.createElement('li'); note.className = 'more'; $('list').append(note); }
+    note.textContent = `+ ${hidden} more file${hidden === 1 ? '' : 's'} (not listed)`;
+  }
+
+  function scheduleRender() {
+    if (renderQueued) return;
+    renderQueued = true;
+    requestAnimationFrame(render);
+  }
+
+  function render() {
+    renderQueued = false;
+    let total = 0, sent = 0, done = 0, failed = 0;
+    for (const job of jobs) {
+      total += job.file.size;
+      sent += job.state === 'done' ? job.file.size : job.sent;
+      if (job.state === 'done') done++;
+      if (job.state === 'failed') failed++;
+      if (!job.row) continue;
+      const { li, status, fill } = job.row;
+      li.className = job.state;
+      const pct = job.file.size ? Math.min(100, (job.sent / job.file.size) * 100) : (job.state === 'done' ? 100 : 0);
+      fill.style.width = `${pct}%`;
+      status.textContent =
+        job.state === 'queued' ? `Waiting · ${formatBytes(job.file.size)}`
+        : job.state === 'sending' ? `${Math.floor(pct)}% of ${formatBytes(job.file.size)}`
+        : job.message;
+    }
+    const busy = active > 0 || pending.length > 0;
+    $('summary').classList.toggle('on', jobs.length > 0);
+    $('summary-text').textContent =
+      `${done} of ${jobs.length} sent · ${formatBytes(sent)} / ${formatBytes(total)}` +
+      (failed ? ` · ${failed} failed` : '') + (!busy && jobs.length ? (failed ? '' : ' · All done') : '');
+    $('summary-bar').style.width = total ? `${(sent / total) * 100}%` : (busy ? '0' : '100%');
+    $('retry').classList.toggle('on', failed > 0 && !busy);
+  }
+
+  // ---------- wiring ----------
+
+  $('pick-files').onclick = () => $('file-input').click();
+  $('pick-folder').onclick = () => $('folder-input').click();
+  for (const id of ['file-input', 'folder-input']) {
+    $(id).onchange = (e) => {
+      enqueue([...e.target.files].map((f) => ({ file: f, path: f.webkitRelativePath || f.name })));
+      e.target.value = '';
+    };
+  }
+
+  $('retry').onclick = () => {
+    for (const job of jobs) {
+      if (job.state !== 'failed') continue;
+      if (CONFIG.maxBytes && job.file.size > CONFIG.maxBytes) continue;
+      job.state = 'queued';
+      pending.push(job);
+    }
+    pump();
+    scheduleRender();
+  };
+
+  // Whole window is a drop target, so a near-miss doesn't make the browser open the file.
+  let dragDepth = 0;
+  window.addEventListener('dragenter', (e) => { e.preventDefault(); dragDepth++; document.body.classList.add('dragging'); });
+  window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove('dragging'); } });
+  window.addEventListener('dragover', (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+  window.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    document.body.classList.remove('dragging');
+    enqueue(await collectDropped(e.dataTransfer));
+  });
+
+  window.addEventListener('beforeunload', (e) => {
+    if (active > 0 || pending.length > 0) { e.preventDefault(); e.returnValue = ''; }
+  });
+})();
+</script>
+</body>
+</html>

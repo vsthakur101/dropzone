@@ -1,0 +1,13 @@
+{
+  "name": "dropzone",
+  "version": "0.1.0",
+  "description": "Receive files from any device on your Wi-Fi through a shareable link",
+  "type": "module",
+  "private": true,
+  "bin": { "dropzone": "bin/dropzone.mjs" },
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node bin/dropzone.mjs",
+    "test": "node --test"
+  }
+}
