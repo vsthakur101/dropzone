@@ -1,6 +1,6 @@
 # Dropzone
 
-Receive files from any device on the same Wi-Fi. You run one command on your Mac and send the printed link to the other device. Anything dropped on that page (files or whole folders) is saved on your Mac. The sender needs only a browser: no app, no account, and no "accept" prompt on either side.
+Send and receive files between your Mac and devices on the same Wi-Fi. Run one command on your Mac, then open the printed link or scan its QR code on the other device. That device only needs a browser.
 
 ```
  Other device (browser)                     Your Mac
@@ -15,9 +15,10 @@ Receive files from any device on the same Wi-Fi. You run one command on your Mac
 
 ## Run
 
-Requires Node 20+. There are no dependencies to install.
+Requires Node 20+. Install the dependencies before running Dropzone.
 
 ```bash
+npm install
 node bin/dropzone.mjs
 ```
 
@@ -42,6 +43,46 @@ Each received file is logged as it lands. Press Ctrl+C to stop.
 | `-p, --port` | `8787` | |
 | `-t, --token` | random per run | fixed token so the link survives restarts (also `DROPZONE_TOKEN`) |
 | `-m, --max` | unlimited | per-file cap, e.g. `500M`, `20G` |
+| `--no-qr` | show QR in an interactive terminal | hide the terminal QR code |
+| `--expires <minutes>` | 60 minutes for random tokens | expire the link after 1–1440 minutes |
+
+Links with a fixed receive token stay available for the session unless you set `--expires`. An expired link blocks new transfers. Transfers already in progress can finish. Press Ctrl+C to stop sharing immediately, including active transfers.
+
+## Send files
+
+### Use the Send panel
+
+```bash
+npm run send:panel
+```
+
+The panel opens in your Mac's browser. Drag in files or folders, review the list, and click **Share**. On the receiving device, scan the QR code or open the displayed link. Click **Stop sharing** to revoke the link and start a new share from the same panel. Links expire after an hour, and Ctrl+C closes the panel and stops sharing.
+
+The panel is available only on the Mac. It temporarily copies selected files to local disk to make them downloadable. Stopping a share or closing the panel removes those copies. The download server picks an available port by default, so it can run alongside receive mode.
+
+### Send from the terminal
+
+```bash
+npm run send
+```
+
+Enter the file or folder path when prompted. You can paste a path with spaces directly, without adding quotes. To provide paths on the command line, use:
+
+```bash
+node bin/dropzone.mjs send ~/Desktop/report.pdf ~/Pictures/Trip
+```
+
+Open the printed link or scan the QR code on the receiving device. Download individual files, download a folder as a ZIP, or choose **Download all as ZIP** for the whole batch. ZIPs are streamed directly and retain nested and empty folders. Symbolic links inside shared folders are skipped.
+
+Individual file downloads support HTTP byte ranges, so a compatible browser or download manager can resume an interrupted transfer while the link is still valid. Generated ZIP downloads start over if interrupted.
+
+Keep selected files unchanged until the recipient finishes downloading. Use `--port 8788` to run a send session alongside a receive session on the default port.
+
+### Share the current directory
+
+Run `npm run send:here` from the Dropzone project or one of its subdirectories. To share a directory outside the project, open Terminal in that directory and run `node /path/to/dropzone/bin/dropzone.mjs send --cwd`.
+
+The QR code opens a read-only page listing the directory's files and folders. Files download individually and folders download as ZIPs. Hidden entries and symbolic links are skipped, including inside folders. The list is captured when you start sharing. Start a new session to include newly added files. Anyone with the link can download the listed items, so run it in a directory you intend to share.
 
 ## Behaviour
 
@@ -53,12 +94,13 @@ Each received file is logged as it lands. Press Ctrl+C to stop.
 
 ## Security model
 
-The link is the only key, so treat it like a password for writing into one folder.
+Treat each link like a password. Receive and send sessions grant different permissions.
 
 - Requests without the token, or with a wrong one, get a plain 404. The token is compared in constant time.
 - Paths sent by the browser are cleaned: `..`, absolute paths, control characters and reserved characters are removed, and each name is limited to 200 bytes. The resolved path must stay inside the inbox.
-- The server only accepts uploads. It can't list, read or delete anything.
-- The connection is plain HTTP, so anyone on the same Wi-Fi who can sniff traffic could see the token and the files. That's fine on your home network. On café or office Wi-Fi, use a fixed `--token`, stop the server when you're done, or put it behind HTTPS.
+- Receive mode allows uploads into the inbox. Existing symbolic links in an upload's destination folders are rejected.
+- Send mode uses a fresh random token and grants download access to the selected files only.
+- Use plain HTTP on a trusted network. Anyone who can observe HTTP traffic can read the token and files. Use an HTTPS reverse proxy on an untrusted network.
 
 ## Troubleshooting
 

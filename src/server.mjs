@@ -69,7 +69,7 @@ async function publishNoClobber(tmp, finalPath) {
   throw new UploadError(409, 'NAME_COLLISION', 'Too many files with this name');
 }
 
-function sendJson(res, status, body, extraHeaders = {}) {
+export function sendJson(res, status, body, extraHeaders = {}) {
   if (res.headersSent || res.destroyed) return;
   const payload = JSON.stringify(body);
   res.writeHead(status, {
@@ -85,22 +85,39 @@ function sendError(res, status, code, message, extraHeaders) {
   sendJson(res, status, { error: { code, message } }, extraHeaders);
 }
 
+export function authorizeLink(url, token) {
+  const given = Buffer.from(url.searchParams.get('t') ?? '');
+  return given.length === token.length && crypto.timingSafeEqual(given, token);
+}
+
+export async function prepareUploadDirectory(inbox, segments) {
+  let dir = inbox;
+  for (const segment of segments) {
+    dir = path.join(dir, segment);
+    await fsp.mkdir(dir).catch((err) => {
+      if (err.code !== 'EEXIST') throw err;
+    });
+    if (!(await fsp.lstat(dir)).isDirectory()) {
+      throw new UploadError(409, 'PATH_CONFLICT', 'A file or symbolic link already exists where a folder is needed');
+    }
+  }
+  return dir;
+}
+
 /**
  * @param {object} opts
  * @param {string} opts.inbox      absolute, already-existing, realpath'd directory
  * @param {string} opts.token      shared secret embedded in the link
  * @param {string} opts.html       drop page (config already injected)
  * @param {number} [opts.maxBytes] per-file cap; 0 = unlimited
+ * @param {number} [opts.expiresAt] timestamp after which new requests are rejected
  * @param {(event: object) => void} [opts.onEvent]
  */
-export function createDropzoneServer({ inbox, token, html, maxBytes = 0, onEvent = () => {} }) {
+export function createDropzoneServer({
+  inbox, token, html, maxBytes = 0, expiresAt = Infinity, onEvent = () => {}, route,
+}) {
   const tokenBuf = Buffer.from(token);
   const inboxPrefix = inbox.endsWith(path.sep) ? inbox : inbox + path.sep;
-
-  const isAuthorized = (url) => {
-    const given = Buffer.from(url.searchParams.get('t') ?? '');
-    return given.length === tokenBuf.length && crypto.timingSafeEqual(given, tokenBuf);
-  };
 
   async function handleUpload(req, res) {
     let segments = null;
@@ -129,15 +146,7 @@ export function createDropzoneServer({ inbox, token, html, maxBytes = 0, onEvent
       }
     }
 
-    const dir = path.dirname(finalPath);
-    try {
-      await fsp.mkdir(dir, { recursive: true });
-    } catch (err) {
-      if (err.code === 'ENOTDIR' || err.code === 'EEXIST') {
-        throw new UploadError(409, 'PATH_CONFLICT', 'A file already exists where a folder is needed');
-      }
-      throw err;
-    }
+    const dir = await prepareUploadDirectory(inbox, segments.slice(0, -1));
 
     // Hidden temp name in the destination dir so the final link() is same-filesystem and atomic.
     const tmp = path.join(dir, `.${path.basename(finalPath)}.${crypto.randomBytes(4).toString('hex')}.part`);
@@ -173,10 +182,14 @@ export function createDropzoneServer({ inbox, token, html, maxBytes = 0, onEvent
   }
 
   const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url ?? '/', 'http://localhost');
     try {
+      const url = new URL(req.url ?? '/', 'http://localhost');
       // Same 404 for bad token and unknown route: don't confirm the service exists.
-      if (!isAuthorized(url)) return sendError(res, 404, 'NOT_FOUND', 'Not found');
+      if (Date.now() >= expiresAt || !authorizeLink(url, tokenBuf)) {
+        return sendError(res, 404, 'NOT_FOUND', 'Not found');
+      }
+
+      if (route && await route(req, res, url, handleUpload)) return;
 
       if (req.method === 'GET' && url.pathname === '/') {
         res.writeHead(200, {

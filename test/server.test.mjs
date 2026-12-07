@@ -8,6 +8,26 @@ import { createDropzoneServer, sanitizeRelPath } from '../src/server.mjs';
 
 const TOKEN = 'test-token-123';
 
+test('expired receive links reject both page requests and uploads', async (t) => {
+  const inbox = await fs.mkdtemp(path.join(os.tmpdir(), 'dropzone-expired-'));
+  const server = createDropzoneServer({ inbox, token: TOKEN, html: '', expiresAt: Date.now() - 1 });
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(inbox, { recursive: true, force: true });
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  assert.equal((await fetch(`${base}/?t=${TOKEN}`)).status, 404);
+  assert.equal((await fetch(`${base}/upload?t=${TOKEN}`, {
+    method: 'POST', headers: { 'x-file-path': 'ignored.txt' }, body: 'expired',
+  })).status, 404);
+  assert.deepEqual(await fs.readdir(inbox), []);
+});
+
 describe('sanitizeRelPath', () => {
   test('keeps normal nested paths', () => {
     assert.deepEqual(sanitizeRelPath('photos/2024/a.jpg'), ['photos', '2024', 'a.jpg']);
@@ -146,5 +166,16 @@ describe('server', () => {
     await upload('clash', 'i am a file');
     const res = await upload('clash/inner.txt', 'x');
     assert.equal(res.status, 409);
+  });
+
+  test('rejects an upload through an existing directory symlink', async () => {
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'dropzone-outside-'));
+    try {
+      await fs.symlink(outside, path.join(inbox, 'linked'));
+      assert.equal((await upload('linked/sub/file.txt', 'blocked')).status, 409);
+      assert.deepEqual(await fs.readdir(outside), []);
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
   });
 });

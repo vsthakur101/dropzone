@@ -4,10 +4,22 @@
   "description": "Receive files from any device on your Wi-Fi through a shareable link",
   "type": "module",
   "private": true,
-  "bin": { "dropzone": "bin/dropzone.mjs" },
-  "engines": { "node": ">=20" },
+  "bin": {
+    "dropzone": "bin/dropzone.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node bin/dropzone.mjs",
+    "send": "node bin/dropzone.mjs send",
+    "send:panel": "node bin/dropzone.mjs panel",
+    "send:here": "node bin/dropzone.mjs send --cwd",
     "test": "node --test"
+  },
+  "dependencies": {
+    "qrcode": "1.5.4",
+    "qrcode-terminal": "0.12.0",
+    "yazl": "3.3.1"
   }
 }

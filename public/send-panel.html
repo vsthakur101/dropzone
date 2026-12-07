@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Send files · Dropzone</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; accent-color: #3565dc }
+  * { box-sizing: border-box }
+  [hidden] { display: none !important }
+  body { margin: 0; color: light-dark(#192339,#eef2ff); background: light-dark(#f1f4fb,#111722) }
+  main { max-width: 660px; margin: clamp(1.5rem, 7vh, 5rem) auto; padding: 0 1rem }
+  h1 { margin: 0 0 1rem; font-size: 2.1rem; letter-spacing: -.045em }
+  h2 { font-size: 1rem; margin: 1.25rem 0 .5rem }
+  section { padding: clamp(1rem, 4vw, 2rem); border-radius: 1.2rem;
+    background: light-dark(#fff,#1b2433); border: 1px solid light-dark(#dbe2ef,#394559) }
+  #drop { border: 2px dashed light-dark(#a6b7d8,#60718f); border-radius: .8rem; padding: 1.75rem 1rem;
+    text-align: center; background: light-dark(#f6f8fd,#202c3e) }
+  #drop.over { border-color: #5483f5; background: light-dark(#e6edff,#273e70) }
+  #drop strong { display: block; margin-bottom: .75rem }
+  button { font: inherit; font-weight: 600; padding: .48rem .85rem; cursor: pointer; border-radius: .55rem;
+    border: 1px solid light-dark(#cad4e6,#526078); background: light-dark(#fff,#263348); color: inherit }
+  button:disabled { opacity: .5; cursor: default }
+  button.primary { color: #fff; background: #284fbc; border-color: #284fbc }
+  button.remove { font-size: .83rem; padding: .22rem .55rem }
+  ul { padding: 0; margin: 0 0 1rem; list-style: none; max-height: 18rem; overflow: auto }
+  li { display: flex; align-items: center; justify-content: space-between; gap: .75rem;
+    padding: .55rem 0; border-bottom: 1px solid light-dark(#e3e8f2,#394559) }
+  li span { overflow-wrap: anywhere }
+  #status { min-height: 1.5em; margin-bottom: 0 }
+  #status.error { color: light-dark(#a32929,#ffb2b2) }
+  #live { text-align: center }
+  #qr { display: block; margin: 1rem auto; width: min(100%, 240px); height: auto; border-radius: .6rem }
+  #link { color: light-dark(#284fbc,#a7bfff); overflow-wrap: anywhere }
+  .actions { margin-top: 1rem; display: flex; justify-content: center; flex-wrap: wrap; gap: .5rem }
+</style>
+</head>
+<body>
+<main>
+  <h1>Send files</h1>
+  <section aria-label="Send panel">
+    <div id="setup">
+      <div id="drop">
+        <strong>Drop files or folders here</strong>
+        <button id="pick-files" type="button">Choose files</button>
+        <button id="pick-folder" type="button">Choose folder</button>
+        <input id="files" type="file" multiple hidden>
+        <input id="folder" type="file" webkitdirectory multiple hidden>
+      </div>
+      <h2 id="selection" hidden></h2>
+      <ul id="items" aria-label="Selected items"></ul>
+      <button id="share" class="primary" type="button" disabled>Share</button>
+    </div>
+    <div id="live" hidden>
+      <h2 id="live-title" tabindex="-1">Scan on your receiving device</h2>
+      <img id="qr" alt="QR code for the download link" width="240" height="240">
+      <a id="link" target="_blank" rel="noreferrer"></a>
+      <p id="expiry"></p>
+      <div class="actions">
+        <button id="copy" type="button">Copy link</button>
+        <button id="stop" class="primary" type="button">Stop sharing</button>
+      </div>
+    </div>
+    <p id="status" role="status"></p>
+  </section>
+</main>
+<script>
+  const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map((el) => [el.id, el]));
+  const token = new URLSearchParams(location.search).get('t');
+  const selected = new Map();
+  let busy = true;
+  let active = null;
+  let expiryTimer;
+
+  function status(message = '', error = false) {
+    ui.status.textContent = message;
+    ui.status.classList.toggle('error', error);
+  }
+
+  function refresh() {
+    ui.setup.hidden = Boolean(active);
+    ui.live.hidden = !active;
+    ui.share.disabled = busy || !selected.size;
+    ui.stop.disabled = busy;
+    ui['pick-files'].disabled = busy;
+    ui['pick-folder'].disabled = busy;
+    ui.items.querySelectorAll('button').forEach((button) => { button.disabled = busy; });
+  }
+
+  function renderSelection() {
+    ui.selection.hidden = !selected.size;
+    ui.selection.textContent = `${selected.size} selected`;
+    const rows = [];
+    for (const [relative, file] of selected) {
+      const row = document.createElement('li');
+      const label = document.createElement('span');
+      label.textContent = relative + (file ? '' : '/');
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'remove';
+      remove.textContent = 'Remove';
+      remove.setAttribute('aria-label', 'Remove ' + relative);
+      remove.onclick = () => { selected.delete(relative); renderSelection(); };
+      row.append(label, remove);
+      rows.push(row);
+    }
+    ui.items.replaceChildren(...rows);
+    refresh();
+  }
+
+  async function request(route, { method = 'POST', body, headers, params } = {}) {
+    const query = new URLSearchParams({ t: token, ...params });
+    const response = await fetch(`${route}?${query}`, { method, body, headers });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error?.message ?? 'The request failed.');
+    return result.data;
+  }
+
+  function showShare(share) {
+    clearTimeout(expiryTimer);
+    active = share;
+    refresh();
+    if (!share) return;
+    ui.qr.src = share.qr;
+    ui.link.href = share.url;
+    ui.link.textContent = share.url;
+    function expired() {
+      ui.expiry.textContent = 'Link expired. Stop sharing to start a new share.';
+      ui.link.hidden = ui.qr.hidden = ui.copy.hidden = true;
+    }
+    ui.link.hidden = ui.qr.hidden = ui.copy.hidden = false;
+    const remaining = share.expiresAt - Date.now();
+    if (remaining <= 0) expired();
+    else {
+      ui.expiry.textContent = 'Expires at ' + new Date(share.expiresAt).toLocaleTimeString();
+      expiryTimer = setTimeout(expired, remaining);
+    }
+    ui['live-title'].focus();
+  }
+
+  function choose(input) {
+    for (const file of input.files) selected.set(file.webkitRelativePath || file.name, file);
+    input.value = '';
+    status();
+    renderSelection();
+  }
+
+  ui['pick-files'].onclick = () => ui.files.click();
+  ui['pick-folder'].onclick = () => ui.folder.click();
+  ui.files.onchange = () => choose(ui.files);
+  ui.folder.onchange = () => choose(ui.folder);
+
+  async function readEntry(entry, items, prefix = '') {
+    const relative = prefix + entry.name;
+    if (entry.isFile) {
+      const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+      items.set(relative, file);
+      return;
+    }
+    if (!entry.isDirectory) return;
+    const reader = entry.createReader();
+    let empty = true;
+    while (true) {
+      const children = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+      if (!children.length) break;
+      empty = false;
+      for (const child of children) await readEntry(child, items, relative + '/');
+    }
+    if (empty) items.set(relative, null);
+  }
+
+  document.addEventListener('dragover', (event) => event.preventDefault());
+  document.addEventListener('drop', (event) => event.preventDefault());
+  ui.drop.ondragover = () => { if (!busy) ui.drop.classList.add('over'); };
+  ui.drop.ondragleave = () => ui.drop.classList.remove('over');
+  ui.drop.ondrop = async (event) => {
+    event.preventDefault();
+    ui.drop.classList.remove('over');
+    if (busy || active) return;
+    const entries = [...event.dataTransfer.items].map((item) => item.webkitGetAsEntry?.()).filter(Boolean);
+    const files = [...event.dataTransfer.files];
+    busy = true;
+    refresh();
+    try {
+      const items = new Map();
+      for (const entry of entries) await readEntry(entry, items);
+      if (!entries.length) for (const file of files) items.set(file.name, file);
+      for (const [name, file] of items) selected.set(name, file);
+      status();
+      renderSelection();
+    } catch (error) {
+      status(error.message || 'Could not read the dropped items.', true);
+    } finally {
+      busy = false;
+      refresh();
+    }
+  };
+
+  ui.share.onclick = async () => {
+    busy = true;
+    refresh();
+    status('Preparing share…');
+    try {
+      await request('/reset');
+      let count = 0;
+      for (const [relative, file] of selected) {
+        status(`Preparing ${++count} of ${selected.size}…`);
+        if (file) {
+          await request('/upload', { body: file, headers: { 'X-File-Path': encodeURIComponent(relative) } });
+        } else {
+          await request('/folder', { params: { path: relative } });
+        }
+      }
+      showShare(await request('/share'));
+      status();
+    } catch (error) {
+      status(error.message, true);
+    } finally {
+      busy = false;
+      refresh();
+    }
+  };
+
+  ui.stop.onclick = async () => {
+    busy = true;
+    refresh();
+    try {
+      await request('/reset');
+      showShare(null);
+      selected.clear();
+      renderSelection();
+      status('Sharing stopped.');
+    } catch (error) {
+      status(error.message, true);
+    } finally {
+      busy = false;
+      refresh();
+      if (!active) ui['pick-files'].focus();
+    }
+  };
+
+  ui.copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(active.url);
+      status('Link copied.');
+    } catch {
+      status('Could not copy the link. Select the displayed address to copy it.', true);
+    }
+  };
+
+  refresh();
+  request('/state', { method: 'GET' }).then(showShare).catch((error) => status(error.message, true))
+    .finally(() => { busy = false; refresh(); });
+</script>
+</body>
+</html>
